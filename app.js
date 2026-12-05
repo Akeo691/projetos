@@ -11,11 +11,6 @@ const STATUS = {
 };
 const MOTIVOS = ["Falta CAF atualizado", "Falta assinatura", "Falta RG/CPF",
   "Falta comprovante de residência", "Falta documento do imóvel", "Corrigir o projeto"];
-const PASTAS = [
-  ["documentos", "Documentos pessoais", "Documentos pessoais"],
-  ["projeto", "Projeto", "Arquivo do projeto"],
-  ["assinados", "Assinados", "Assinados"],
-];
 const PAPEIS = { admin: "Administrador (faz tudo)", gerente: "Gerente (vê, baixa e muda status)", leitura: "Só leitura (vê e baixa)" };
 const LIMITE = 50 * 1024 * 1024;
 const ESPACO = 1024 * 1024 * 1024;
@@ -307,35 +302,42 @@ function categoria(nomePasta) {
   if (n.startsWith("projeto") || n.startsWith("arquivo")) return "projeto";
   return "outros";
 }
-const categoriaDoCaminho = (c) => c.includes("/") ? categoria(c.split("/")[0]) : "outros";
+
+// Só aparecem as pastas que existem nos anexos; "" = arquivos fora de pasta
+function agruparPorPasta(arquivos) {
+  const grupos = new Map();
+  for (const a of arquivos) {
+    const pasta = a.caminho.includes("/") ? a.caminho.split("/")[0] : "";
+    if (!grupos.has(pasta)) grupos.set(pasta, []);
+    grupos.get(pasta).push(a);
+  }
+  return [...grupos].sort(([a], [b]) => a.localeCompare(b, "pt-BR"));
+}
 
 async function telaCliente(id) {
   let r;
   try { r = await api("cliente", { id }); }
   catch (e) { if (e.tipo !== "sessao") { E.pagina = { v: "lista" }; await carregarLista(); telaLista(); } throw e; }
   const c = r.cliente;
-  const pastas = [...PASTAS];
-  if (r.arquivos.some((a) => categoriaDoCaminho(a.caminho) === "outros")) pastas.push(["outros", "Outros", ""]);
-
-  const blocos = pastas.map(([chave, titulo, padrao]) => {
-    const arqs = r.arquivos.filter((a) => categoriaDoCaminho(a.caminho) === chave);
-    const destino = arqs.length && chave !== "outros" ? arqs[0].caminho.split("/")[0] : padrao;
-    const prefixo = destino ? [destino] : [];
+  const blocos = agruparPorPasta(r.arquivos).map(([pasta, arqs]) => {
+    const prefixo = pasta ? [pasta] : [];
     const enviar = (itens) => importar([{ cliente: c, itens: itens.map((i) => ({ file: i.file, partes: [...prefixo, ...i.partes] })) }]);
     const bloco = h("section", { class: "pasta" },
-      h("div", { class: "titulo" }, h("h2", null, `📁 ${titulo} (${arqs.length})`),
-        ehAdmin() && botao("➕ Arquivos", () => escolher(false, enviar), "mini")),
-      arqs.map((a) => linhaArquivo(a, chave)),
-      !arqs.length && h("p", { class: "suave" }, "Vazia."));
+      h("div", { class: "titulo" }, h("h2", null, `${pasta ? "📁 " + pasta : "📄 Arquivos"} (${arqs.length})`),
+        ehAdmin() && botao("➕ Adicionar", () => escolher(false, enviar), "mini")),
+      arqs.map((a) => linhaArquivo(a, pasta)));
     if (ehAdmin()) alvoDeSoltar(bloco, enviar);
     return bloco;
   });
+  if (!blocos.length) blocos.push(h("p", { class: "suave" }, "Nenhum arquivo anexado."));
 
-  const enviarPasta = (itens) => importar([{ cliente: c, itens: ajustarParaCliente(itens, c.nome) }]);
+  const anexar = (itens) => importar([{ cliente: c, itens: ajustarParaCliente(itens, c.nome) }]);
   const zona = ehAdmin() && h("div", { class: "soltar" },
-    h("p", null, "Arraste aqui a pasta deste cliente"),
-    botao("📂 Escolher pasta", () => escolher(true, enviarPasta), "mini"));
-  if (zona) alvoDeSoltar(zona, enviarPasta);
+    h("p", null, "Arraste aqui arquivos ou pastas deste cliente"),
+    h("div", { class: "barra" },
+      botao("➕ Anexar arquivos", () => escolher(false, anexar), "mini"),
+      botao("📂 Anexar pasta", () => escolher(true, anexar), "mini")));
+  if (zona) alvoDeSoltar(zona, anexar);
 
   montar(
     h("header", { class: "topo" }, voltar(), h("h1", null, c.nome), botao("↻", () => desenhar(), "mini", { title: "Atualizar" })),
@@ -357,9 +359,9 @@ async function telaCliente(id) {
         await api("excluir_cliente", { id: c.id }); fecharFolha(); history.back();
       }), "mini perigo")));
 }
-function linhaArquivo(a, chave) {
+function linhaArquivo(a, pasta) {
   const partes = a.caminho.split("/");
-  const nome = chave === "outros" || partes.length === 1 ? a.caminho : partes.slice(1).join("/");
+  const nome = pasta ? partes.slice(1).join("/") : a.caminho;
   return h("div", { class: "arquivo" },
     h("div", { class: "info" }, nome, h("div", { class: "suave" }, `${tamanho(a.tamanho)} · ${quando(a.criado_em)}`)),
     botao("Ver", () => verArquivo(a.id), "mini"),
@@ -440,7 +442,7 @@ function ajustarParaCliente(itens, nome) {
   });
 }
 // Na importação geral: descobre se cada pasta é de um cliente ou a "Meus Projetos"
-function separarPorCliente(itens) {
+function separarPorCliente(itens, cadaPastaUmCliente) {
   const raizes = new Map();
   for (const i of itens) {
     if (i.partes.length < 2) continue;
@@ -454,7 +456,7 @@ function separarPorCliente(itens) {
     clientes.get(nome).push({ file: item.file, partes });
   };
   for (const [raiz, lista] of raizes) {
-    const variosClientes = !temSubpastaConhecida(lista) && lista.some((i) => i.partes.length > 2);
+    const variosClientes = !cadaPastaUmCliente && !temSubpastaConhecida(lista) && lista.some((i) => i.partes.length > 2);
     for (const i of lista) {
       if (!variosClientes) por(raiz, i, i.partes.slice(1));
       else if (i.partes.length > 2) por(i.partes[1], i, i.partes.slice(2));
@@ -465,8 +467,11 @@ function separarPorCliente(itens) {
 }
 function telaImportar() {
   const resumo = h("div");
+  let ultimos = [];
+  const umCliente = h("input", { type: "checkbox", onchange: () => { if (ultimos.length) receber(ultimos); } });
   const receber = (itens) => {
-    const { clientes, soltos } = separarPorCliente(itens);
+    ultimos = itens;
+    const { clientes, soltos } = separarPorCliente(itens, umCliente.checked);
     if (!clientes.size) { resumo.replaceChildren(h("p", { class: "erro" }, "Nenhuma pasta de cliente encontrada.")); return; }
     const grupos = [...clientes].map(([nome, lista]) => ({ nome, itens: lista }));
     resumo.replaceChildren(
@@ -481,6 +486,7 @@ function telaImportar() {
   alvoDeSoltar(zona, receber);
   $tela.replaceChildren(h("header", { class: "topo" }, voltar(), h("h1", null, "Importar pastas")),
     zona,
+    h("label", { class: "marcar" }, umCliente, "Cada pasta escolhida é um único cliente"),
     h("p", { class: "suave" }, "Arquivos que já estão no site e não mudaram são pulados. Pode importar de novo sem duplicar. Limite: 50 MB por arquivo."),
     resumo);
 }
