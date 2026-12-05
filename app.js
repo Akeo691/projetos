@@ -6,7 +6,7 @@ const STATUS = {
   andamento: ["🟡", "Em andamento"],
   enviado: ["🔵", "Enviado ao banco"],
   pendente: ["🔴", "Pendente"],
-  contratado: ["🟢", "Contratado"],
+  contratado: ["🟢", "A assinar"],
   receber: ["💰", "A receber"],
 };
 const MOTIVOS = ["Falta CAF atualizado", "Falta assinatura", "Falta RG/CPF",
@@ -362,26 +362,177 @@ async function telaCliente(id) {
 function linhaArquivo(a, pasta) {
   const partes = a.caminho.split("/");
   const nome = pasta ? partes.slice(1).join("/") : a.caminho;
-  return h("div", { class: "arquivo" },
+  return h("div", { class: "arquivo " + corDoTipo(a.caminho) },
     h("div", { class: "info" }, nome, h("div", { class: "suave" }, `${tamanho(a.tamanho)} · ${quando(a.criado_em)}`)),
-    botao("Ver", () => verArquivo(a.id), "mini"),
-    botao("Baixar", (ev) => tentar(async () => {
-      const r = await api("url", { id: a.id, baixar: true });
-      h("a", { href: r.url, download: partes.at(-1) }).click();
-    }, ev), "mini"),
+    botao("Ver", () => verArquivo(a), "mini"),
+    botao("Baixar", (ev) => tentar(() => baixarArquivo(a), ev), "mini"),
     ehAdmin() && botao("🗑", () => confirmar(`Excluir o arquivo "${nome}"?`, "Excluir", async () => {
       await api("excluir_arquivo", { id: a.id }); fecharFolha(); await desenhar();
     }), "mini perigo", { title: "Excluir" }));
 }
-function verArquivo(id) {
-  const aba = window.open("", "_blank"); // abre já no clique para o navegador não bloquear
-  if (aba) aba.opener = null;
+const extensao = (caminho) => (caminho.split("/").pop().match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
+function corDoTipo(caminho) {
+  const e = extensao(caminho);
+  if (e === "pdf") return "t-pdf";
+  if (/^(docx?|docm|word|odt|rtf)$/.test(e)) return "t-word";
+  if (/^km[lz]$/.test(e)) return "t-kml";
+  if (/^(xls[xmb]?|csv|ods)$/.test(e)) return "t-excel";
+  return ""; // .PRONAF_A e os demais ficam brancos
+}
+async function baixarArquivo(a) {
+  const r = await api("url", { id: a.id, baixar: true });
+  h("a", { href: r.url, download: a.caminho.split("/").pop() }).click();
+}
+
+function verArquivo(a) {
+  const e = extensao(a.caminho);
+  if (/^(pdf|jpe?g|png|gif|webp|bmp|txt)$/.test(e)) { // o próprio navegador mostra
+    const aba = window.open("", "_blank"); // abre já no clique para o navegador não bloquear
+    if (aba) aba.opener = null;
+    tentar(async () => {
+      try {
+        const r = await api("url", { id: a.id });
+        if (aba) aba.location = r.url; else location.assign(r.url);
+      } catch (erro) { aba?.close(); throw erro; }
+    });
+    return;
+  }
+  // Os demais nunca baixam sozinhos: abre uma janela dentro do site
+  const corpo = h("div", { class: "documento" }, "Abrindo…");
+  abrirFolha(h("h2", null, a.caminho.split("/").pop()), corpo,
+    h("div", { class: "folha-fim" }, botao("Fechar", fecharFolha),
+      botao("⬇ Baixar", (ev) => tentar(() => baixarArquivo(a), ev), "principal")));
+  const naoDa = (motivo) => corpo.replaceChildren(h("p", null, motivo), h("p", { class: "suave" }, "Use o botão Baixar para abrir no seu aparelho."));
+  if (!/^(docx|docm|doc|word)$/.test(e)) return naoDa("Este formato não pode ser visto no navegador.");
   tentar(async () => {
     try {
-      const r = await api("url", { id });
-      if (aba) aba.location = r.url; else location.assign(r.url);
-    } catch (e) { aba?.close(); throw e; }
+      const r = await api("url", { id: a.id });
+      const resposta = await fetch(r.url);
+      if (!resposta.ok) throw new Error("falha ao buscar");
+      const bytes = new Uint8Array(await resposta.arrayBuffer());
+      if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return naoDa("Este é um Word no formato antigo (.doc), que o navegador não mostra. Salvando como .docx no Word, ele passa a abrir aqui.");
+      const blocos = await lerDocx(bytes);
+      corpo.replaceChildren(h("p", { class: "suave" }, "Visualização simplificada: o layout pode diferir do Word."), ...blocos);
+    } catch (erro) {
+      if (erro.tipo === "sessao") throw erro;
+      console.error(erro);
+      naoDa("Não consegui mostrar este documento.");
+    }
   });
+}
+
+// ============================ leitor de .docx ============================
+// Feito no próprio aparelho: o documento não é enviado a nenhum outro serviço.
+async function abrirZip(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let fim = bytes.length - 22;
+  while (fim >= 0 && v.getUint32(fim, true) !== 0x06054b50) fim--;
+  if (fim < 0) throw new Error("arquivo corrompido");
+  const itens = new Map();
+  let p = v.getUint32(fim + 16, true);
+  for (let i = 0; i < v.getUint16(fim + 10, true); i++) {
+    const n = v.getUint16(p + 28, true);
+    const nome = new TextDecoder().decode(bytes.subarray(p + 46, p + 46 + n));
+    itens.set(nome, { metodo: v.getUint16(p + 10, true), tam: v.getUint32(p + 20, true), local: v.getUint32(p + 42, true) });
+    p += 46 + n + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return async (nome) => {
+    const x = itens.get(nome);
+    if (!x) return null;
+    const ini = x.local + 30 + v.getUint16(x.local + 26, true) + v.getUint16(x.local + 28, true);
+    const dados = bytes.subarray(ini, ini + x.tam);
+    if (x.metodo === 0) return dados;
+    const fluxo = new Blob([dados]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(fluxo).arrayBuffer());
+  };
+}
+const filhosXml = (el, nome) => el ? [...el.children].filter((f) => f.localName === nome) : [];
+const filhoXml = (el, nome) => filhosXml(el, nome)[0];
+const atributo = (el, nome) => el ? [...el.attributes].find((a) => a.localName === nome)?.value : undefined;
+const ligado = (el) => !!el && !["0", "false", "none"].includes(atributo(el, "val"));
+
+async function lerDocx(bytes) {
+  const ler = await abrirZip(bytes);
+  const xml = async (nome) => {
+    const b = await ler(nome);
+    return b && new DOMParser().parseFromString(new TextDecoder().decode(b), "application/xml");
+  };
+  const doc = await xml("word/document.xml");
+  if (!doc) throw new Error("não é um documento do Word");
+  const imagens = new Map();
+  const rels = await xml("word/_rels/document.xml.rels");
+  for (const r of rels ? rels.getElementsByTagName("Relationship") : []) {
+    const alvo = r.getAttribute("Target") || "";
+    const tipo = alvo.match(/\.(png|jpe?g|gif|bmp)$/i)?.[1].toLowerCase();
+    if (!tipo) continue;
+    const dados = await ler(alvo.startsWith("/") ? alvo.slice(1) : "word/" + alvo);
+    if (!dados) continue;
+    const url = await new Promise((ok) => {
+      const f = new FileReader();
+      f.onload = () => ok(f.result);
+      f.readAsDataURL(new Blob([dados], { type: "image/" + tipo.replace("jpg", "jpeg") }));
+    });
+    imagens.set(r.getAttribute("Id"), url);
+  }
+
+  const trecho = (r) => {
+    const f = filhoXml(r, "rPr");
+    const span = h("span");
+    if (ligado(filhoXml(f, "b"))) span.style.fontWeight = "bold";
+    if (ligado(filhoXml(f, "i"))) span.style.fontStyle = "italic";
+    if (ligado(filhoXml(f, "u"))) span.style.textDecoration = "underline";
+    const sz = Number(atributo(filhoXml(f, "sz"), "val"));
+    if (sz) span.style.fontSize = sz / 2 + "pt";
+    const cor = atributo(filhoXml(f, "color"), "val");
+    if (/^[0-9a-f]{6}$/i.test(cor || "")) span.style.color = "#" + cor;
+    const ver = (el) => {
+      const n = el.localName;
+      if (n === "t") span.append(el.textContent);
+      else if (n === "tab") span.append("\t");
+      else if (n === "br" || n === "cr") span.append(h("br"));
+      else if (n === "blip") { const u = imagens.get(atributo(el, "embed")); if (u) span.append(h("img", { src: u, alt: "imagem" })); }
+      else if (n === "imagedata") { const u = imagens.get(atributo(el, "id")); if (u) span.append(h("img", { src: u, alt: "imagem" })); }
+      else if (n === "txbxContent") span.append(...blocos(el));
+      else if (n === "AlternateContent") { if (el.firstElementChild) ver(el.firstElementChild); }
+      else if (n !== "rPr" && n !== "instrText") [...el.children].forEach(ver);
+    };
+    [...r.children].forEach(ver);
+    return span;
+  };
+  const trechos = (el) => [...el.children].flatMap((f) => {
+    if (f.localName === "r") return [trecho(f)];
+    if (f.localName === "pPr" || f.localName === "del") return [];
+    return trechos(f);
+  });
+  const paragrafo = (p) => {
+    const f = filhoXml(p, "pPr");
+    const div = h("div", { class: "par" });
+    const alinhar = { center: "center", right: "right", end: "right", both: "justify" }[atributo(filhoXml(f, "jc"), "val")];
+    if (alinhar) div.style.textAlign = alinhar;
+    if (/^(heading|t[ií]?tulo|title)/i.test(atributo(filhoXml(f, "pStyle"), "val") || "")) div.classList.add("titulo-doc");
+    const lista = filhoXml(f, "numPr");
+    if (lista) {
+      div.style.marginLeft = 16 * (1 + Number(atributo(filhoXml(lista, "ilvl"), "val") || 0)) + "px";
+      div.append("• ");
+    }
+    div.append(...trechos(p));
+    return div;
+  };
+  function blocos(el) {
+    return [...el.children].flatMap((f) => {
+      if (f.localName === "p") return [paragrafo(f)];
+      if (f.localName === "tbl") {
+        return [h("table", null, h("tbody", null, filhosXml(f, "tr").map((tr) => h("tr", null, filhosXml(tr, "tc").map((tc) => {
+          const td = h("td", null, blocos(tc));
+          td.colSpan = Number(atributo(filhoXml(filhoXml(tc, "tcPr"), "gridSpan"), "val")) || 1;
+          return td;
+        })))))];
+      }
+      return f.localName === "sdt" || f.localName === "sdtContent" ? blocos(f) : [];
+    });
+  }
+  const corpo = doc.getElementsByTagNameNS("*", "body")[0];
+  return blocos(corpo);
 }
 
 // ============================ importação ============================
