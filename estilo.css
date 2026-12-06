@@ -16,7 +16,7 @@ button.perigo { color: var(--vermelho); }
 button.pend { background: var(--vermelho); border-color: var(--vermelho); color: #fff; }
 button.mini { min-height: 40px; padding: 6px 12px; font-size: .9rem; }
 button.largo { width: 100%; }
-input[type=text], input[type=search], input[type=password], textarea, select { width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid var(--borda); border-radius: 10px; background: #fff; }
+input[type=text], input[type=search], input[type=tel], input[type=date], input[type=password], textarea, select { width: 100%; min-height: 48px; padding: 10px 12px; border: 1px solid var(--borda); border-radius: 10px; background: #fff; }
 textarea { min-height: 84px; resize: vertical; }
 label.marcar { display: flex; gap: 10px; align-items: center; min-height: 40px; }
 label.marcar input { width: 22px; height: 22px; }
@@ -74,3 +74,15 @@ progress { width: 100%; height: 18px; }
 #aviso { position: fixed; left: 12px; right: 12px; bottom: 16px; max-width: 520px; margin: auto; background: var(--texto); color: #fff; padding: 14px 16px; border-radius: 10px; z-index: 20; text-align: center; }
 #aviso.ruim { background: var(--vermelho); }
 ol li { margin-bottom: 8px; }
+.prazo { display: inline-block; background: #eef2ee; border-radius: 6px; padding: 1px 8px; font-size: .85rem; font-weight: 600; }
+.prazo.urgente { background: #fde68a; }
+.resumo { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 12px 0; }
+.resumo > div { background: #fff; border: 1px solid var(--borda); border-radius: 10px; padding: 8px 12px; font-weight: 700; }
+.resumo small { display: block; color: var(--suave); font-weight: 400; }
+.dados { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 10px 0 0; }
+.dados dt { color: var(--suave); }
+.dados dd { margin: 0; overflow-wrap: anywhere; }
+.zap { margin-left: 10px; color: #15803d; font-weight: 700; }
+label.campo { display: block; margin: 10px 0; font-weight: 600; }
+label.campo input { margin-top: 4px; font-weight: 400; }
+.alerta { background: #fef3c7; border: 1px solid #f59e0b; border-radius: 10px; padding: 10px 12px; margin: 8px 0; }

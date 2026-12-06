@@ -51,8 +51,30 @@ const botao = (rotulo, acao, classe, props) => h("button", { type: "button", cla
 const rotuloStatus = (s) => STATUS[s].join(" ");
 const ehAdmin = () => E.eu?.papel === "admin";
 const podeMudar = () => E.eu?.papel === "admin" || E.eu?.papel === "gerente";
-const semAcento = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const semAcento = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const quando = (d) => d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "nunca";
+const reais = (v) => v == null ? "" : Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+// aceita "1.234,56", "1234.56" ou "R$ 1.234"
+function lerReais(t) {
+  t = String(t || "").replace(/[R$\s]/g, "");
+  if (!t) return null;
+  if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+  const n = Number(t);
+  if (!Number.isFinite(n) || n < 0) throw new Error("Valor inválido. Exemplo: 85.000,00");
+  return n;
+}
+// dias até o prazo (negativo = atrasado)
+function diasAte(prazo) {
+  if (!prazo) return null;
+  const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+  return Math.round((new Date(prazo + "T00:00:00") - hoje) / 864e5);
+}
+function selo(c) {
+  const d = diasAte(c.prazo);
+  if (d == null || c.status === "receber") return null;
+  const t = d < 0 ? `⏰ Atrasado ${-d} dia(s)` : d === 0 ? "⏰ Vence hoje" : `⏰ ${d} dia(s)`;
+  return h("span", { class: "prazo" + (d <= 3 ? " urgente" : "") }, t);
+}
 function tamanho(n) {
   if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + " KB";
   return (n / 1048576).toFixed(1).replace(".", ",") + " MB";
@@ -101,8 +123,9 @@ const montar = (...partes) => $tela.replaceChildren(...partes.filter(Boolean));
 
 // ============================ folha (janela) ============================
 function abrirFolha(...conteudo) {
-  $folha.replaceChildren(h("div", { role: "dialog" }, ...conteudo));
+  $folha.replaceChildren(h("div", { role: "dialog", "aria-modal": "true" }, ...conteudo));
   $folha.hidden = false;
+  $folha.querySelector("input, textarea, select")?.focus();
 }
 function fecharFolha() {
   if (E.ocupado) return;
@@ -151,6 +174,7 @@ function telaPin() {
         await abrir();
       } catch (e) {
         erro.textContent = e.message;
+        if (e.tipo === "link") { guardar.tirar("ultimo_link"); guardar.tirar("sessao:" + LINK); return; }
         campo.disabled = false;
         campo.value = "";
         campo.focus();
@@ -188,7 +212,8 @@ addEventListener("popstate", (e) => {
 addEventListener("hashchange", () => location.reload());
 addEventListener("beforeunload", (e) => { if (E.ocupado) e.preventDefault(); });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && sessao && E.eu && !E.ocupado && $folha.hidden) desenhar();
+  if (!document.hidden && sessao && E.eu && !E.ocupado && $folha.hidden &&
+    !["importar", "avisos"].includes(E.pagina.v)) desenhar();
 });
 
 async function carregarLista() {
@@ -196,6 +221,7 @@ async function carregarLista() {
   E.eu = r.usuario;
   E.clientes = r.clientes;
   E.espaco = r.espaco || 0;
+  E.ultimoBackup = r.ultimo_backup;
 }
 const desenhar = () => tentar(async () => {
   const p = E.pagina;
@@ -223,13 +249,15 @@ function telaLista() {
         () => { E.filtro = E.filtro === s ? "" : s; pintar(); }, E.filtro === s ? "ativo" : "")));
     const termo = semAcento(E.busca);
     const vistos = E.clientes
-      .filter((c) => (!E.filtro || c.status === E.filtro) && semAcento(c.nome).includes(termo))
+      .filter((c) => (!E.filtro || c.status === E.filtro) &&
+        semAcento([c.nome, c.municipio, c.banco, c.linha].join(" ")).includes(termo))
       .sort((a, b) => (!!b.novidade - !!a.novidade) ||
-        ((b.status === "pendente") - (a.status === "pendente")) || a.nome.localeCompare(b.nome, "pt-BR"));
+        ((b.status === "pendente") - (a.status === "pendente")) ||
+        ((diasAte(a.prazo) ?? 1e9) - (diasAte(b.prazo) ?? 1e9)) || a.nome.localeCompare(b.nome, "pt-BR"));
     lista.replaceChildren(...(vistos.length ? vistos.map(cartao)
       : [h("p", { class: "suave" }, E.clientes.length ? "Nenhum cliente com esse filtro." : "Nenhum cliente ainda.")]));
   };
-  const busca = h("input", { type: "search", placeholder: "🔍 Buscar por nome", value: E.busca,
+  const busca = h("input", { type: "search", placeholder: "🔍 Buscar por nome, município, banco ou linha", value: E.busca,
     oninput: () => { E.busca = busca.value; pintar(); } });
   montar(
     h("header", { class: "topo" }, h("h1", null, `Clientes · ${E.eu.nome}`),
@@ -241,14 +269,36 @@ function telaLista() {
       botao("⬇ Exportar tudo", (ev) => tentar(() => exportar(), ev)),
       botao("🔗 Links", () => ir("links")),
       botao("🔔 Avisos", () => ir("avisos"))),
+    ehAdmin() && resumo(),
+    ehAdmin() && lembreteBackup(),
     busca, filtros, lista,
-    ehAdmin() && h("p", { class: "suave" }, `Espaço usado: ${tamanho(E.espaco)} de 1 GB (${Math.round(E.espaco / ESPACO * 100)}%)`));
+    ehAdmin() && h("p", { class: E.espaco > ESPACO * 0.9 ? "erro" : "suave" },
+      `Espaço usado: ${tamanho(E.espaco)} de 1 GB (${Math.round(E.espaco / ESPACO * 100)}%)`));
   pintar();
+}
+// o plano grátis não tem backup automático: lembra de exportar a cada 30 dias
+function lembreteBackup() {
+  if (!E.clientes.length) return null;
+  const dias = E.ultimoBackup ? Math.floor((Date.now() - new Date(E.ultimoBackup)) / 864e5) : null;
+  if (dias != null && dias < 30) return null;
+  return h("p", { class: "alerta" }, dias == null ? "⚠️ Você ainda não fez nenhuma cópia de segurança. "
+    : `⚠️ Última cópia de segurança: há ${dias} dias. `, "Clique em ⬇ Exportar tudo e guarde o ZIP no seu PC ou pendrive.");
+}
+function resumo() {
+  const soma = (f) => E.clientes.filter(f).reduce((n, c) => n + Number(c.valor || 0), 0);
+  const atrasados = E.clientes.filter((c) => c.status !== "receber" && diasAte(c.prazo) < 0).length;
+  return h("div", { class: "resumo" },
+    h("div", null, h("small", null, "Em aberto"), reais(soma((c) => !["contratado", "receber"].includes(c.status)))),
+    h("div", null, h("small", null, "A assinar"), reais(soma((c) => c.status === "contratado"))),
+    h("div", null, h("small", null, "A receber"), reais(soma((c) => c.status === "receber"))),
+    h("div", { class: atrasados ? "erro" : "" }, h("small", null, "Prazos atrasados"), String(atrasados)));
 }
 function cartao(c) {
   return h("article", { class: "cartao s-" + c.status },
     h("button", { type: "button", class: "nome", onclick: () => ir("cliente", c.id) }, c.nome, c.novidade && h("span", { class: "novo" }, "NOVO")),
-    h("div", null, rotuloStatus(c.status)),
+    h("div", null, rotuloStatus(c.status), " ", selo(c)),
+    (c.municipio || c.linha || c.valor != null) && h("div", { class: "suave" },
+      [c.municipio, c.banco, c.linha, reais(c.valor)].filter(Boolean).join(" · ")),
     c.obs && h("p", { class: "obs" }, c.obs),
     h("div", { class: "barra" },
       podeMudar() && botao("🔴 Pendência", () => folhaStatus(c, "pendente"), "mini"),
@@ -342,11 +392,12 @@ async function telaCliente(id) {
   montar(
     h("header", { class: "topo" }, voltar(), h("h1", null, c.nome), botao("↻", () => desenhar(), "mini", { title: "Atualizar" })),
     h("div", { class: "cartao s-" + c.status },
-      h("strong", null, rotuloStatus(c.status)),
+      h("strong", null, rotuloStatus(c.status)), " ", selo(c),
       c.obs && h("p", { class: "obs" }, c.obs),
       podeMudar() && h("div", { class: "barra" },
         botao("🔴 Pendência", () => folhaStatus(c, "pendente")),
         botao("Mudar status", () => folhaStatus(c)))),
+    blocoDados(c),
     r.arquivos.length > 0 && botao("⬇ Baixar tudo deste cliente (ZIP)", (ev) => tentar(() => exportar(c), ev), "largo"),
     ...blocos, zona || "",
     h("section", { class: "pasta" }, h("h2", null, "🕓 Histórico"),
@@ -358,6 +409,38 @@ async function telaCliente(id) {
       botao("Excluir cliente", () => confirmar(`Excluir "${c.nome}" e TODOS os arquivos dele? Não dá para desfazer.`, "Excluir", async () => {
         await api("excluir_cliente", { id: c.id }); fecharFolha(); history.back();
       }), "mini perigo")));
+}
+function blocoDados(c) {
+  const fone = (c.telefone || "").replace(/\D/g, "");
+  const linhas = [
+    ["Telefone", c.telefone && h("span", null, c.telefone, fone.length >= 10 &&
+      h("a", { href: `https://wa.me/${fone.length <= 11 ? "55" + fone : fone}`, target: "_blank", rel: "noopener", class: "zap" }, "WhatsApp"))],
+    ["Município", c.municipio], ["Banco/agência", c.banco], ["Linha de crédito", c.linha],
+    ["Valor do projeto", reais(c.valor)],
+    ["Prazo", c.prazo && new Date(c.prazo + "T00:00:00").toLocaleDateString("pt-BR")],
+  ].filter(([, v]) => v);
+  if (!linhas.length && !ehAdmin()) return null;
+  return h("section", { class: "pasta" },
+    h("div", { class: "titulo" }, h("h2", null, "📋 Dados do projeto"),
+      ehAdmin() && botao("✏️ Editar", () => folhaDados(c), "mini")),
+    linhas.length ? h("dl", { class: "dados" }, linhas.flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)]))
+      : h("p", { class: "suave" }, "Nenhum dado preenchido."));
+}
+function folhaDados(c) {
+  const campo = (rotulo, props) => { const el = h("input", { type: "text", ...props }); return [el, h("label", { class: "campo" }, rotulo, el)]; };
+  const [tel, lTel] = campo("Telefone", { type: "tel", value: c.telefone, maxLength: 30, placeholder: "(00) 00000-0000" });
+  const [mun, lMun] = campo("Município", { value: c.municipio, maxLength: 80 });
+  const [ban, lBan] = campo("Banco / agência", { value: c.banco, maxLength: 80, placeholder: "Ex.: BNB - Agência Centro" });
+  const [lin, lLin] = campo("Linha de crédito", { value: c.linha, maxLength: 80, placeholder: "Ex.: PRONAF B" });
+  const [val, lVal] = campo("Valor do projeto (R$)", { value: c.valor == null ? "" : Number(c.valor).toLocaleString("pt-BR", { minimumFractionDigits: 2 }), inputMode: "decimal", placeholder: "85.000,00" });
+  const [pra, lPra] = campo("Prazo", { type: "date", value: c.prazo || "" });
+  abrirFolha(h("h2", null, `Dados de ${c.nome}`), lTel, lMun, lBan, lLin, lVal, lPra,
+    h("p", { class: "suave" }, "Não guarde CPF ou RG aqui: use os arquivos."),
+    h("div", { class: "folha-fim" }, botao("Cancelar", fecharFolha), botao("Salvar", (ev) => tentar(async () => {
+      await api("dados_cliente", { id: c.id, telefone: tel.value, municipio: mun.value, banco: ban.value,
+        linha: lin.value, valor: lerReais(val.value), prazo: pra.value || null });
+      fecharFolha(); avisar("Salvo ✔"); await desenhar();
+    }, ev), "principal")));
 }
 function linhaArquivo(a, pasta) {
   const partes = a.caminho.split("/");
@@ -655,6 +738,8 @@ async function importar(grupos) {
   const fila = grupos.map((g) => ({ ...g, itens: g.itens.filter((i) => !LIXO.test(i.file.name)) })).filter((g) => g.itens.length);
   const total = fila.reduce((n, g) => n + g.itens.length, 0);
   if (!total) return avisar("Nenhum arquivo para enviar.", true);
+  const bytes = fila.reduce((n, g) => n + g.itens.reduce((m, i) => m + i.file.size, 0), 0);
+  if (E.espaco + bytes > ESPACO) avisar("Atenção: o espaço de 1 GB pode acabar durante o envio.", true);
   const progresso = telaProgresso("Enviando arquivos");
   const erros = [];
   let feito = 0, enviados = 0, pulados = 0;
@@ -663,8 +748,8 @@ async function importar(grupos) {
       let cliente = g.cliente;
       try { cliente ||= (await api("criar_cliente", { nome: g.nome })).cliente; }
       catch (e) { erros.push(`${g.nome}: ${e.message}`); feito += g.itens.length; continue; }
-      let novos = 0;
-      for (const i of g.itens) {
+      let novos = 0, proximo = 0;
+      const enviarUm = async (i) => {
         const caminho = i.partes.join("/");
         progresso(feito, total, `${cliente.nome} / ${caminho}`);
         try {
@@ -683,7 +768,11 @@ async function importar(grupos) {
           erros.push(`${cliente.nome} / ${caminho}: ${e.message}`);
         }
         feito++;
-      }
+      };
+      // 3 envios em paralelo: bem mais rápido em internet lenta, sem sobrecarregar
+      await Promise.all(Array.from({ length: Math.min(3, g.itens.length) }, async () => {
+        while (proximo < g.itens.length) await enviarUm(g.itens[proximo++]);
+      }));
       if (novos) await api("registrar_importacao", { cliente_id: cliente.id, quantidade: novos });
     }
   } finally {
@@ -692,6 +781,7 @@ async function importar(grupos) {
   }
   abrirFolha(h("h2", null, "Importação terminada"),
     h("p", null, `${enviados} enviado(s), ${pulados} já estavam no site, ${erros.length} com erro.`),
+    erros.length > 0 && h("p", { class: "suave" }, "Importe de novo para tentar só os que falharam."),
     erros.length > 0 && h("ul", null, erros.slice(0, 50).map((e) => h("li", null, e))),
     h("div", { class: "folha-fim" }, botao("OK", () => {
       fecharFolha();
@@ -739,9 +829,11 @@ const nomeWindows = (s) => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. 
 
 function planilha(clientes) {
   const cel = (v) => { v = String(v ?? ""); if (/^[=+\-@]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
-  const linhas = [["Cliente", "Status", "Observação", "Atualizado em"],
-    ...clientes.map((c) => [c.nome, STATUS[c.status][1], c.obs, quando(c.atualizado_em)])];
-  return new Blob(["﻿" + linhas.map((l) => l.map(cel).join(";")).join("\r\n")], { type: "text/csv" });
+  const linhas = [["Cliente", "Status", "Observação", "Telefone", "Município", "Banco/agência", "Linha de crédito", "Valor (R$)", "Prazo", "Atualizado em"],
+    ...clientes.map((c) => [c.nome, STATUS[c.status][1], c.obs, c.telefone, c.municipio, c.banco, c.linha,
+      c.valor == null ? "" : Number(c.valor).toLocaleString("pt-BR", { minimumFractionDigits: 2 }),
+      c.prazo ? new Date(c.prazo + "T00:00:00").toLocaleDateString("pt-BR") : "", quando(c.atualizado_em)])];
+  return new Blob(["\uFEFF" + linhas.map((l) => l.map(cel).join(";")).join("\r\n")], { type: "text/csv" });
 }
 
 async function exportar(cliente) {
@@ -761,8 +853,9 @@ async function exportar(cliente) {
     if (!cliente) entradas.push({ nome: raiz + "lista-de-clientes.csv", blob: planilha(r.clientes) });
     const url = URL.createObjectURL(await criarZip(entradas));
     const hoje = new Date().toLocaleDateString("sv-SE");
-    h("a", { href: url, download: `${nomeWindows(cliente ? cliente.nome : "Meus Projetos")} ${hoje}.zip` }).click();
+    h("a", { href: url, download: `${nomeWindows(cliente ? cliente.nome : "CONSULTEC")} ${hoje}.zip` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (!cliente && ehAdmin()) await api("backup_feito");
   } finally {
     E.ocupado = false;
     fecharFolha();
@@ -778,18 +871,26 @@ async function telaLinks() {
     botao("➕ Novo link", () => folhaLink(), "principal largo"),
     ...links.map((l) => {
       const eu = l.id === E.eu.id;
+      const bloqueado = l.ativo && l.bloqueado_ate && new Date(l.bloqueado_ate) > new Date();
       const alcance = l.papel === "admin" || l.todos ? "todos os clientes" : `${l.clientes.length} cliente(s)`;
       return h("article", { class: "cartao " + (l.ativo ? "s-contratado" : "s-a_fazer") },
         h("strong", null, l.nome + (eu ? " (você)" : "")),
         h("div", null, `${PAPEIS[l.papel]} · ${alcance}`),
         h("div", { class: "suave" }, `${l.ativo ? "Ativo" : "DESATIVADO"} · último acesso: ${quando(l.ultimo_acesso)}`),
+        bloqueado && h("p", { class: "alerta" }, `🔒 Bloqueado por PIN errado até ${quando(l.bloqueado_ate)}.`),
         !eu && h("div", { class: "barra" },
+          bloqueado && botao("Desbloquear", (ev) => tentar(async () => {
+            await api("editar_link", { id: l.id, ativo: true }); avisar("Desbloqueado ✔"); await desenhar();
+          }, ev), "mini"),
           botao(l.ativo ? "Desativar" : "Ativar", (ev) => tentar(async () => {
             await api("editar_link", { id: l.id, ativo: !l.ativo }); await desenhar();
           }, ev), "mini"),
           l.papel !== "admin" && botao("Clientes", () => folhaLink(l), "mini"),
           botao("Novo link/PIN", () => confirmar(`Gerar novo link e PIN para ${l.nome}? O atual deixa de funcionar.`, "Gerar", async () => {
             const r = await api("renovar_link", { id: l.id }); await desenhar(); mostrarLink(l.nome, r);
+          }), "mini"),
+          botao("Desconectar aparelhos", () => confirmar(`Desconectar todos os aparelhos de ${l.nome}? O link e o PIN continuam os mesmos; será preciso digitar o PIN de novo.`, "Desconectar", async () => {
+            await api("desconectar_link", { id: l.id }); fecharFolha(); avisar("Aparelhos desconectados ✔");
           }), "mini"),
           botao("Excluir", () => confirmar(`Excluir o link de ${l.nome}?`, "Excluir", async () => {
             await api("excluir_link", { id: l.id }); fecharFolha(); await desenhar();
@@ -854,7 +955,9 @@ async function telaAvisos() {
 }
 
 // ============================ início ============================
-if (!window.CONFIG?.API_URL || window.CONFIG.API_URL.startsWith("COLE")) {
+if (window.top !== window.self) { // proteção contra clickjacking
+  $tela.replaceChildren(h("p", { class: "centro" }, "Abra este sistema diretamente pelo seu link."));
+} else if (!window.CONFIG?.API_URL || window.CONFIG.API_URL.startsWith("COLE")) {
   $tela.replaceChildren(h("p", { class: "centro" }, "Falta configurar: edite o arquivo config.js com o endereço da função."));
 } else if (!sessao) {
   telaPin();

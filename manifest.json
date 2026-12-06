@@ -1,6 +1,7 @@
 {
-  "name": "Projetos Rurais",
-  "short_name": "Projetos",
+  "name": "CONSULTEC · Projetos Rurais",
+  "short_name": "CONSULTEC",
+  "lang": "pt-BR",
   "display": "standalone",
   "background_color": "#f4f5f2",
   "theme_color": "#14532d",
