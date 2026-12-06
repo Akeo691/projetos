@@ -1,0 +1,16 @@
+# O Supabase grátis pausa o projeto após 7 dias sem uso.
+# Este robô do GitHub chama a função a cada 3 dias para isso não acontecer.
+# Não envia nenhum dado: a ação "ping" só faz uma leitura vazia no banco.
+name: Manter Supabase ativo
+on:
+  schedule:
+    - cron: "17 11 */3 * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: >
+          curl -fsS -X POST -H "content-type: application/json" -d '{"acao":"ping"}'
+          https://ntigaioeqinoszhscnsy.supabase.co/functions/v1/api
