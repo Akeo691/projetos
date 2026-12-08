@@ -2,13 +2,14 @@
 // Puro: sem tela e sem servidor. Testes em testes/situacao.test.js.
 // Os rótulos se repetem em supabase/funcao-api.ts (histórico e Telegram): mude nos dois.
 
+// A cor de cada status fica em estilo.css (.s-<status>).
 export const STATUS = {
-  a_fazer: ["⚪", "A fazer"],
-  andamento: ["🟡", "Em andamento"],
-  enviado: ["🔵", "Enviado ao banco"],
-  pendente: ["🔴", "Pendente"],
-  contratado: ["🟢", "A assinar"],
-  receber: ["💰", "A receber"],
+  a_fazer: "A fazer",
+  andamento: "Em andamento",
+  enviado: "Enviado ao banco",
+  pendente: "Pendente",
+  contratado: "A assinar",
+  receber: "A receber",
 };
 const EM_ABERTO = ["a_fazer", "andamento", "enviado", "pendente"];
 

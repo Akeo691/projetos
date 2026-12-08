@@ -42,7 +42,10 @@ function h(tag, props, ...filhos) {
   return el;
 }
 const botao = (rotulo, acao, classe, props) => h("button", { type: "button", class: classe, onclick: acao, ...props }, rotulo);
-const rotuloStatus = (s) => STATUS[s].join(" ");
+const rotuloStatus = (s) => STATUS[s];
+// nome do status com o ponto na cor dele
+const linhaStatus = (c, forte) => h("div", { class: "status" }, h("span", { class: "ponto", "aria-hidden": "true" }),
+  forte ? h("strong", null, rotuloStatus(c.status)) : rotuloStatus(c.status), " ", selo(c));
 const ehAdmin = () => E.eu?.papel === "admin";
 const podeMudar = () => E.eu?.papel === "admin" || E.eu?.papel === "gerente";
 const semAcento = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -60,7 +63,7 @@ function lerReais(t) {
 function selo(c) {
   const d = situacao(c).dias;
   if (d == null) return null;
-  const t = d < 0 ? `⏰ Atrasado ${-d} dia(s)` : d === 0 ? "⏰ Vence hoje" : `⏰ ${d} dia(s)`;
+  const t = d < 0 ? `Atrasado ${-d} dia(s)` : d === 0 ? "Vence hoje" : `Prazo em ${d} dia(s)`;
   return h("span", { class: "prazo" + (d <= 3 ? " urgente" : "") }, t);
 }
 function tamanho(n) {
@@ -110,15 +113,24 @@ async function tentar(fn, ev) {
 const montar = (...partes) => $tela.replaceChildren(...partes.filter(Boolean));
 
 // ============================ folha (janela) ============================
+let antesDaFolha = null; // quem tinha o foco antes de abrir: recebe de volta ao fechar
 function abrirFolha(...conteudo) {
-  $folha.replaceChildren(h("div", { role: "dialog", "aria-modal": "true" }, ...conteudo));
+  if ($folha.hidden) antesDaFolha = document.activeElement;
+  const titulo = conteudo.find((c) => c?.tagName === "H2");
+  if (titulo) titulo.id = "folha-titulo";
+  const janela = h("div", { role: "dialog", "aria-modal": "true", "aria-labelledby": titulo && "folha-titulo", tabIndex: -1 }, ...conteudo);
+  $folha.replaceChildren(janela);
   $folha.hidden = false;
-  $folha.querySelector("input, textarea, select")?.focus();
+  $tela.inert = true; // o teclado não sai da janela
+  ($folha.querySelector("input, textarea, select") || janela).focus();
 }
 function fecharFolha() {
-  if (E.ocupado) return;
+  if (E.ocupado || $folha.hidden) return;
   $folha.hidden = true;
   $folha.replaceChildren();
+  $tela.inert = false;
+  if (antesDaFolha?.isConnected) antesDaFolha.focus();
+  antesDaFolha = null;
 }
 $folha.addEventListener("click", (e) => { if (e.target === $folha) fecharFolha(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharFolha(); });
@@ -130,7 +142,7 @@ function confirmar(titulo, textoBotao, acao) {
       botao(textoBotao, (ev) => tentar(async () => { await acao(); }, ev), "pend")));
 }
 function perguntarTexto(titulo, valor, acao) {
-  const campo = h("input", { type: "text", value: valor, maxLength: 120 });
+  const campo = h("input", { type: "text", value: valor, maxLength: 120, "aria-label": titulo });
   const salvar = (ev) => tentar(async () => { if (campo.value.trim()) await acao(campo.value.trim()); }, ev);
   campo.addEventListener("keydown", (e) => { if (e.key === "Enter") salvar(); });
   abrirFolha(h("h2", null, titulo), h("p", null, campo),
@@ -231,10 +243,13 @@ function telaLista() {
   const filtros = h("div", { class: "filtros" });
   const pintar = () => {
     const contar = (s) => E.clientes.filter((c) => c.status === s).length;
-    filtros.replaceChildren(
-      botao(`Todos (${E.clientes.length})`, () => { E.filtro = ""; pintar(); }, E.filtro ? "" : "ativo"),
-      ...Object.keys(STATUS).map((s) => botao(`${rotuloStatus(s)} (${contar(s)})`,
-        () => { E.filtro = E.filtro === s ? "" : s; pintar(); }, E.filtro === s ? "ativo" : "")));
+    refazer(filtros, [
+      botao(`Todos (${E.clientes.length})`, () => { E.filtro = ""; pintar(); }, E.filtro ? "" : "ativo",
+        { "aria-pressed": String(!E.filtro), "data-chave": "" }),
+      // status sem nenhum cliente não aparece (a não ser o que está escolhido)
+      ...Object.keys(STATUS).filter((s) => contar(s) || E.filtro === s).map((s) => botao(`${rotuloStatus(s)} (${contar(s)})`,
+        () => { E.filtro = E.filtro === s ? "" : s; pintar(); }, `s-${s}${E.filtro === s ? " ativo" : ""}`,
+        { "aria-pressed": String(E.filtro === s), "data-chave": s }))]);
     const termo = semAcento(E.busca);
     const vistos = E.clientes
       .filter((c) => (!E.filtro || c.status === E.filtro) &&
@@ -243,18 +258,18 @@ function telaLista() {
     lista.replaceChildren(...(vistos.length ? vistos.map(cartao)
       : [h("p", { class: "suave" }, E.clientes.length ? "Nenhum cliente com esse filtro." : "Nenhum cliente ainda.")]));
   };
-  const busca = h("input", { type: "search", placeholder: "🔍 Buscar por nome, município, banco ou linha", value: E.busca,
-    oninput: () => { E.busca = busca.value; pintar(); } });
+  const busca = h("input", { type: "search", placeholder: "Buscar por nome, município, banco ou linha…", value: E.busca,
+    "aria-label": "Buscar clientes", oninput: () => { E.busca = busca.value; pintar(); } });
   montar(
     h("header", { class: "topo" }, h("h1", null, `Clientes · ${E.eu.nome}`),
-      botao("↻", () => desenhar(), "mini", { title: "Atualizar" }),
+      botao("Atualizar", () => desenhar(), "mini"),
       botao("Sair", () => confirmar("Desconectar este aparelho? Será preciso o link e o PIN para voltar.", "Sair", sair), "mini")),
     ehAdmin() && h("div", { class: "barra" },
-      botao("➕ Cliente", novoCliente, "principal"),
-      botao("📂 Importar pastas", () => ir("importar")),
-      botao("⬇ Exportar tudo", (ev) => tentar(() => exportar(), ev)),
-      botao("🔗 Links", () => ir("links")),
-      botao("🔔 Avisos", () => ir("avisos"))),
+      botao("Novo cliente", novoCliente, "principal"),
+      botao("Importar pastas", () => ir("importar")),
+      botao("Exportar tudo", (ev) => tentar(() => exportar(), ev)),
+      botao("Links", () => ir("links")),
+      botao("Avisos", () => ir("avisos"))),
     ehAdmin() && resumo(),
     ehAdmin() && lembreteBackup(),
     busca, filtros, lista,
@@ -267,12 +282,14 @@ function lembreteBackup() {
   if (!E.clientes.length) return null;
   const dias = E.ultimoBackup ? Math.floor((Date.now() - new Date(E.ultimoBackup)) / 864e5) : null;
   if (dias != null && dias < 30) return null;
-  return h("p", { class: "alerta" }, dias == null ? "⚠️ Você ainda não fez nenhuma cópia de segurança. "
-    : `⚠️ Última cópia de segurança: há ${dias} dias. `, "Clique em ⬇ Exportar tudo e guarde o ZIP no seu PC ou pendrive.");
+  return h("p", { class: "alerta" }, dias == null ? "Você ainda não fez nenhuma cópia de segurança. "
+    : `Última cópia de segurança: há ${dias} dias. `, "Clique em Exportar tudo e guarde o ZIP no seu PC ou pendrive.");
 }
 function resumo() {
   const soma = (f) => E.clientes.filter(f).reduce((n, c) => n + Number(c.valor || 0), 0);
   const atrasados = E.clientes.filter((c) => situacao(c).atrasado).length;
+  // sem valor nem prazo preenchido, os totais seriam só zeros
+  if (!atrasados && !E.clientes.some((c) => c.valor != null)) return null;
   return h("div", { class: "resumo" },
     h("div", null, h("small", null, "Em aberto"), reais(soma((c) => situacao(c).emAberto))),
     h("div", null, h("small", null, "A assinar"), reais(soma((c) => c.status === "contratado"))),
@@ -282,14 +299,20 @@ function resumo() {
 function cartao(c) {
   return h("article", { class: "cartao s-" + c.status },
     h("button", { type: "button", class: "nome", onclick: () => ir("cliente", c.id) }, c.nome, c.novidade && h("span", { class: "novo" }, "NOVO")),
-    h("div", null, rotuloStatus(c.status), " ", selo(c)),
+    linhaStatus(c),
     (c.municipio || c.linha || c.valor != null) && h("div", { class: "suave" },
       [c.municipio, c.banco, c.linha, reais(c.valor)].filter(Boolean).join(" · ")),
     c.obs && h("p", { class: "obs" }, c.obs),
-    h("div", { class: "barra" },
-      podeMudar() && botao("🔴 Pendência", () => folhaStatus(c, "pendente"), "mini"),
-      podeMudar() && botao("Status", () => folhaStatus(c), "mini"),
-      botao("📁 Arquivos", () => ir("cliente", c.id), "mini")));
+    // os arquivos abrem pelo nome do cliente
+    podeMudar() && h("div", { class: "barra" },
+      botao("Pendência", () => folhaStatus(c, "pendente"), "mini"),
+      botao("Status", () => folhaStatus(c), "mini")));
+}
+// refaz os botões de uma caixa sem tirar o foco do teclado do botão que estava nele
+function refazer(caixa, botoes) {
+  const chave = caixa.contains(document.activeElement) ? document.activeElement.dataset.chave : null;
+  caixa.replaceChildren(...botoes);
+  if (chave != null) [...caixa.children].find((b) => b.dataset.chave === chave)?.focus();
 }
 function novoCliente() {
   perguntarTexto("Nome do novo cliente", "", async (nome) => {
@@ -303,9 +326,9 @@ function novoCliente() {
 function folhaStatus(c, fixo) {
   let escolhido = fixo || c.status;
   const obs = h("textarea", { maxLength: 300, placeholder: fixo ? "O que está faltando?" : "Observação curta (opcional)",
-    value: c.status === escolhido ? c.obs : "" });
+    "aria-label": fixo ? "O que está faltando" : "Observação", value: c.status === escolhido ? c.obs : "" });
   const opcoes = h("div", { class: "chips" });
-  const salvar = botao(fixo ? "🔴 Salvar pendência" : "Salvar", (ev) => tentar(async () => {
+  const salvar = botao(fixo ? "Salvar pendência" : "Salvar", (ev) => tentar(async () => {
     const r = await api("status", { id: c.id, status: escolhido, obs: obs.value });
     fecharFolha();
     avisar(r.avisado === false ? "Salvo ✔ (o aviso automático não saiu; avise o projetista)" : "Salvo ✔");
@@ -313,17 +336,20 @@ function folhaStatus(c, fixo) {
   }, ev), fixo ? "pend" : "principal");
   const pintar = () => {
     if (fixo) {
-      opcoes.replaceChildren(...MOTIVOS.map((m) => botao(m, () => {
-        const atuais = obs.value.split("; ").filter(Boolean);
-        obs.value = (atuais.includes(m) ? atuais.filter((x) => x !== m) : [...atuais, m]).join("; ").slice(0, 300);
-        pintar();
-      }, obs.value.split("; ").includes(m) ? "ativo" : "")));
+      refazer(opcoes, MOTIVOS.map((m) => {
+        const marcado = obs.value.split("; ").includes(m);
+        return botao(m, () => {
+          const atuais = obs.value.split("; ").filter(Boolean);
+          obs.value = (atuais.includes(m) ? atuais.filter((x) => x !== m) : [...atuais, m]).join("; ").slice(0, 300);
+          pintar();
+        }, marcado ? "ativo" : "", { "aria-pressed": String(marcado), "data-chave": m });
+      }));
     } else {
-      opcoes.replaceChildren(...Object.keys(STATUS).map((s) => botao(rotuloStatus(s), () => {
+      refazer(opcoes, Object.keys(STATUS).map((s) => botao(rotuloStatus(s), () => {
         escolhido = s;
         obs.value = s === c.status ? c.obs : "";
         pintar();
-      }, s === escolhido ? "ativo" : "")));
+      }, `s-${s}${s === escolhido ? " ativo" : ""}`, { "aria-pressed": String(s === escolhido), "data-chave": s })));
     }
   };
   pintar();
@@ -351,8 +377,8 @@ async function telaCliente(id) {
     const prefixo = pasta ? [pasta] : [];
     const enviar = (itens) => importar([{ cliente: c, itens: itens.map((i) => ({ file: i.file, partes: [...prefixo, ...i.partes] })) }]);
     const bloco = h("section", { class: "pasta" },
-      h("div", { class: "titulo" }, h("h2", null, `${pasta ? "📁 " + pasta : "📄 Arquivos"} (${arqs.length})`),
-        ehAdmin() && botao("➕ Adicionar", () => escolher(false, enviar), "mini")),
+      h("div", { class: "titulo" }, h("h2", null, `${pasta || "Arquivos"} (${arqs.length})`),
+        ehAdmin() && botao("Adicionar", () => escolher(false, enviar), "mini")),
       arqs.map((a) => linhaArquivo(a, pasta)));
     if (ehAdmin()) alvoDeSoltar(bloco, enviar);
     return bloco;
@@ -363,22 +389,22 @@ async function telaCliente(id) {
   const zona = ehAdmin() && h("div", { class: "soltar" },
     h("p", null, "Arraste aqui arquivos ou pastas deste cliente"),
     h("div", { class: "barra" },
-      botao("➕ Anexar arquivos", () => escolher(false, anexar), "mini"),
-      botao("📂 Anexar pasta", () => escolher(true, anexar), "mini")));
+      botao("Anexar arquivos", () => escolher(false, anexar), "mini"),
+      botao("Anexar pasta", () => escolher(true, anexar), "mini")));
   if (zona) alvoDeSoltar(zona, anexar);
 
   montar(
-    h("header", { class: "topo" }, voltar(), h("h1", null, c.nome), botao("↻", () => desenhar(), "mini", { title: "Atualizar" })),
+    h("header", { class: "topo" }, voltar(), h("h1", null, c.nome), botao("Atualizar", () => desenhar(), "mini")),
     h("div", { class: "cartao s-" + c.status },
-      h("strong", null, rotuloStatus(c.status)), " ", selo(c),
+      linhaStatus(c, true),
       c.obs && h("p", { class: "obs" }, c.obs),
       podeMudar() && h("div", { class: "barra" },
-        botao("🔴 Pendência", () => folhaStatus(c, "pendente")),
+        botao("Pendência", () => folhaStatus(c, "pendente"), "pend"),
         botao("Mudar status", () => folhaStatus(c)))),
     blocoDados(c),
-    r.arquivos.length > 0 && botao("⬇ Baixar tudo deste cliente (ZIP)", (ev) => tentar(() => exportar(c), ev), "largo"),
+    r.arquivos.length > 0 && botao("Baixar tudo deste cliente (ZIP)", (ev) => tentar(() => exportar(c), ev), "largo"),
     ...blocos, zona || "",
-    h("section", { class: "pasta" }, h("h2", null, "🕓 Histórico"),
+    h("section", { class: "pasta" }, h("h2", null, "Histórico"),
       r.historico.map((x) => h("div", { class: "hist" }, h("div", { class: "suave" }, `${quando(x.em)} · ${x.quem}`), x.acao))),
     ehAdmin() && h("div", { class: "barra" },
       botao("Renomear cliente", () => perguntarTexto("Novo nome", c.nome, async (nome) => {
@@ -399,8 +425,8 @@ function blocoDados(c) {
   ].filter(([, v]) => v);
   if (!linhas.length && !ehAdmin()) return null;
   return h("section", { class: "pasta" },
-    h("div", { class: "titulo" }, h("h2", null, "📋 Dados do projeto"),
-      ehAdmin() && botao("✏️ Editar", () => folhaDados(c), "mini")),
+    h("div", { class: "titulo" }, h("h2", null, "Dados do projeto"),
+      ehAdmin() && botao("Editar", () => folhaDados(c), "mini")),
     linhas.length ? h("dl", { class: "dados" }, linhas.flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)]))
       : h("p", { class: "suave" }, "Nenhum dado preenchido."));
 }
@@ -423,23 +449,16 @@ function folhaDados(c) {
 function linhaArquivo(a, pasta) {
   const partes = a.caminho.split("/");
   const nome = pasta ? partes.slice(1).join("/") : a.caminho;
-  return h("div", { class: "arquivo " + corDoTipo(a.caminho) },
+  return h("div", { class: "arquivo" },
+    h("span", { class: "tipo" }, extensao(a.caminho).toUpperCase() || "—"),
     h("div", { class: "info" }, nome, h("div", { class: "suave" }, `${tamanho(a.tamanho)} · ${quando(a.criado_em)}`)),
     botao("Ver", () => verArquivo(a), "mini"),
     botao("Baixar", (ev) => tentar(() => baixarArquivo(a), ev), "mini"),
-    ehAdmin() && botao("🗑", () => confirmar(`Excluir o arquivo "${nome}"?`, "Excluir", async () => {
+    ehAdmin() && botao("Excluir", () => confirmar(`Excluir o arquivo "${nome}"?`, "Excluir", async () => {
       await api("excluir_arquivo", { id: a.id }); fecharFolha(); await desenhar();
-    }), "mini perigo", { title: "Excluir" }));
+    }), "mini perigo"));
 }
 const extensao = (caminho) => (caminho.split("/").pop().match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
-function corDoTipo(caminho) {
-  const e = extensao(caminho);
-  if (e === "pdf") return "t-pdf";
-  if (/^(docx?|docm|word|odt|rtf)$/.test(e)) return "t-word";
-  if (/^km[lz]$/.test(e)) return "t-kml";
-  if (/^(xls[xmb]?|csv|ods)$/.test(e)) return "t-excel";
-  return ""; // .PRONAF_A e os demais ficam brancos
-}
 async function baixarArquivo(a) {
   const r = await api("url", { id: a.id, baixar: true });
   h("a", { href: r.url, download: a.caminho.split("/").pop() }).click();
@@ -462,7 +481,7 @@ function verArquivo(a) {
   const corpo = h("div", { class: "documento" }, "Abrindo…");
   abrirFolha(h("h2", null, a.caminho.split("/").pop()), corpo,
     h("div", { class: "folha-fim" }, botao("Fechar", fecharFolha),
-      botao("⬇ Baixar", (ev) => tentar(() => baixarArquivo(a), ev), "principal")));
+      botao("Baixar", (ev) => tentar(() => baixarArquivo(a), ev), "principal")));
   const naoDa = (motivo) => corpo.replaceChildren(h("p", null, motivo), h("p", { class: "suave" }, "Use o botão Baixar para abrir no seu aparelho."));
   if (!/^(docx|docm|doc|word)$/.test(e)) return naoDa("Este formato não pode ser visto no navegador.");
   tentar(async () => {
@@ -650,11 +669,11 @@ function telaImportar() {
       h("h2", null, `Encontrei ${grupos.length} cliente(s):`),
       h("ul", null, grupos.map((g) => h("li", null, `${g.nome}: ${g.itens.length} arquivo(s)`))),
       ignorados ? h("p", { class: "suave" }, `${ignorados} arquivo(s) fora de pastas de cliente ou temporários serão ignorados.`) : "",
-      botao("✅ Confirmar importação", (ev) => tentar(() => importar(grupos), ev), "principal largo"));
+      botao("Confirmar importação", (ev) => tentar(() => importar(grupos), ev), "principal largo"));
   };
   const zona = h("div", { class: "soltar" },
     h("p", null, h("strong", null, "Arraste aqui a pasta “Meus Projetos” ou pastas de clientes")),
-    botao("📂 Escolher pasta", () => escolher(true, receber)));
+    botao("Escolher pasta", () => escolher(true, receber)));
   alvoDeSoltar(zona, receber);
   $tela.replaceChildren(h("header", { class: "topo" }, voltar(), h("h1", null, "Importar pastas")),
     zona,
@@ -768,7 +787,7 @@ const nomeWindows = (s) => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. 
 function planilha(clientes) {
   const cel = (v) => { v = String(v ?? ""); if (/^[=+\-@]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
   const linhas = [["Cliente", "Status", "Observação", "Telefone", "Município", "Banco/agência", "Linha de crédito", "Valor (R$)", "Prazo", "Atualizado em"],
-    ...clientes.map((c) => [c.nome, STATUS[c.status][1], c.obs, c.telefone, c.municipio, c.banco, c.linha,
+    ...clientes.map((c) => [c.nome, STATUS[c.status], c.obs, c.telefone, c.municipio, c.banco, c.linha,
       c.valor == null ? "" : Number(c.valor).toLocaleString("pt-BR", { minimumFractionDigits: 2 }),
       c.prazo ? new Date(c.prazo + "T00:00:00").toLocaleDateString("pt-BR") : "", quando(c.atualizado_em)])];
   return new Blob(["\uFEFF" + linhas.map((l) => l.map(cel).join(";")).join("\r\n")], { type: "text/csv" });
@@ -806,7 +825,7 @@ async function telaLinks() {
   const { links } = await api("links");
   $tela.replaceChildren(
     h("header", { class: "topo" }, voltar(), h("h1", null, "Links de acesso")),
-    botao("➕ Novo link", () => folhaLink(), "principal largo"),
+    botao("Novo link", () => folhaLink(), "principal largo"),
     ...links.map((l) => {
       const eu = l.id === E.eu.id;
       const bloqueado = l.ativo && l.bloqueado_ate && new Date(l.bloqueado_ate) > new Date();
@@ -815,7 +834,7 @@ async function telaLinks() {
         h("strong", null, l.nome + (eu ? " (você)" : "")),
         h("div", null, `${PAPEIS[l.papel]} · ${alcance}`),
         h("div", { class: "suave" }, `${l.ativo ? "Ativo" : "DESATIVADO"} · último acesso: ${quando(l.ultimo_acesso)}`),
-        bloqueado && h("p", { class: "alerta" }, `🔒 Bloqueado por PIN errado até ${quando(l.bloqueado_ate)}.`),
+        bloqueado && h("p", { class: "alerta" }, `Bloqueado por PIN errado até ${quando(l.bloqueado_ate)}.`),
         !eu && h("div", { class: "barra" },
           bloqueado && botao("Desbloquear", (ev) => tentar(async () => {
             await api("editar_link", { id: l.id, ativo: true }); avisar("Desbloqueado ✔"); await desenhar();
@@ -877,7 +896,7 @@ async function telaAvisos() {
   $tela.replaceChildren(
     h("header", { class: "topo" }, voltar(), h("h1", null, "Avisos no Telegram")),
     h("div", { class: "cartao " + (s.conectado ? "s-contratado" : "s-andamento") },
-      s.conectado ? `✅ Conectado ao Telegram de ${s.nome}` : "Ainda não conectado.",
+      s.conectado ? `Conectado ao Telegram de ${s.nome}` : "Ainda não conectado.",
       s.conectado && h("div", { class: "barra" }, botao("Enviar teste", (ev) => tentar(async () => {
         await api("telegram_testar"); avisar("Teste enviado ✔");
       }, ev), "mini"))),
