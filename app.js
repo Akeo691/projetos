@@ -1,14 +1,8 @@
 "use strict";
+import { classificar, ehLixo } from "./importacao.js";
+import { STATUS, situacao, comparar } from "./situacao.js";
 
 // ============================ básicos ============================
-const STATUS = {
-  a_fazer: ["⚪", "A fazer"],
-  andamento: ["🟡", "Em andamento"],
-  enviado: ["🔵", "Enviado ao banco"],
-  pendente: ["🔴", "Pendente"],
-  contratado: ["🟢", "A assinar"],
-  receber: ["💰", "A receber"],
-};
 const MOTIVOS = ["Falta CAF atualizado", "Falta assinatura", "Falta RG/CPF",
   "Falta comprovante de residência", "Falta documento do imóvel", "Corrigir o projeto"];
 const PAPEIS = { admin: "Administrador (faz tudo)", gerente: "Gerente (vê, baixa e muda status)", leitura: "Só leitura (vê e baixa)" };
@@ -63,15 +57,9 @@ function lerReais(t) {
   if (!Number.isFinite(n) || n < 0) throw new Error("Valor inválido. Exemplo: 85.000,00");
   return n;
 }
-// dias até o prazo (negativo = atrasado)
-function diasAte(prazo) {
-  if (!prazo) return null;
-  const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
-  return Math.round((new Date(prazo + "T00:00:00") - hoje) / 864e5);
-}
 function selo(c) {
-  const d = diasAte(c.prazo);
-  if (d == null || c.status === "receber") return null;
+  const d = situacao(c).dias;
+  if (d == null) return null;
   const t = d < 0 ? `⏰ Atrasado ${-d} dia(s)` : d === 0 ? "⏰ Vence hoje" : `⏰ ${d} dia(s)`;
   return h("span", { class: "prazo" + (d <= 3 ? " urgente" : "") }, t);
 }
@@ -251,9 +239,7 @@ function telaLista() {
     const vistos = E.clientes
       .filter((c) => (!E.filtro || c.status === E.filtro) &&
         semAcento([c.nome, c.municipio, c.banco, c.linha].join(" ")).includes(termo))
-      .sort((a, b) => (!!b.novidade - !!a.novidade) ||
-        ((b.status === "pendente") - (a.status === "pendente")) ||
-        ((diasAte(a.prazo) ?? 1e9) - (diasAte(b.prazo) ?? 1e9)) || a.nome.localeCompare(b.nome, "pt-BR"));
+      .sort((a, b) => comparar(a, b));
     lista.replaceChildren(...(vistos.length ? vistos.map(cartao)
       : [h("p", { class: "suave" }, E.clientes.length ? "Nenhum cliente com esse filtro." : "Nenhum cliente ainda.")]));
   };
@@ -286,9 +272,9 @@ function lembreteBackup() {
 }
 function resumo() {
   const soma = (f) => E.clientes.filter(f).reduce((n, c) => n + Number(c.valor || 0), 0);
-  const atrasados = E.clientes.filter((c) => c.status !== "receber" && diasAte(c.prazo) < 0).length;
+  const atrasados = E.clientes.filter((c) => situacao(c).atrasado).length;
   return h("div", { class: "resumo" },
-    h("div", null, h("small", null, "Em aberto"), reais(soma((c) => !["contratado", "receber"].includes(c.status)))),
+    h("div", null, h("small", null, "Em aberto"), reais(soma((c) => situacao(c).emAberto))),
     h("div", null, h("small", null, "A assinar"), reais(soma((c) => c.status === "contratado"))),
     h("div", null, h("small", null, "A receber"), reais(soma((c) => c.status === "receber"))),
     h("div", { class: atrasados ? "erro" : "" }, h("small", null, "Prazos atrasados"), String(atrasados)));
@@ -345,14 +331,6 @@ function folhaStatus(c, fixo) {
 }
 
 // ============================ página do cliente ============================
-function categoria(nomePasta) {
-  const n = semAcento(nomePasta).trim();
-  if (n.startsWith("assinad")) return "assinados";
-  if (n.startsWith("documento") || n.startsWith("doc pessoa") || n === "docs") return "documentos";
-  if (n.startsWith("projeto") || n.startsWith("arquivo")) return "projeto";
-  return "outros";
-}
-
 // Só aparecem as pastas que existem nos anexos; "" = arquivos fora de pasta
 function agruparPorPasta(arquivos) {
   const grupos = new Map();
@@ -381,7 +359,7 @@ async function telaCliente(id) {
   });
   if (!blocos.length) blocos.push(h("p", { class: "suave" }, "Nenhum arquivo anexado."));
 
-  const anexar = (itens) => importar([{ cliente: c, itens: ajustarParaCliente(itens, c.nome) }]);
+  const anexar = (itens) => importar(classificar(itens, { cliente: c.nome }).grupos.map((g) => ({ ...g, cliente: c })));
   const zona = ehAdmin() && h("div", { class: "soltar" },
     h("p", null, "Arraste aqui arquivos ou pastas deste cliente"),
     h("div", { class: "barra" },
@@ -619,8 +597,6 @@ async function lerDocx(bytes) {
 }
 
 // ============================ importação ============================
-const LIXO = /^(thumbs\.db|desktop\.ini|\.ds_store)$|^~\$|\.tmp$/i;
-
 function escolher(pasta, pronto) {
   const campo = h("input", { type: "file", multiple: true, webkitdirectory: pasta });
   campo.addEventListener("change", () => {
@@ -662,56 +638,18 @@ function alvoDeSoltar(el, pronto) {
 addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e) => e.preventDefault());
 
-const temSubpastaConhecida = (itens) => itens.some((i) => i.partes.length > 2 && categoria(i.partes[1]) !== "outros");
-
-// Dentro da página do cliente: se soltou a pasta do próprio cliente, tira o primeiro nível
-function ajustarParaCliente(itens, nome) {
-  return itens.map((i) => {
-    if (i.partes.length < 2) return i;
-    const raiz = i.partes[0];
-    const irmaos = itens.filter((x) => x.partes[0] === raiz);
-    const ehCliente = categoria(raiz) === "outros" &&
-      (semAcento(raiz) === semAcento(nome) || temSubpastaConhecida(irmaos));
-    return ehCliente ? { file: i.file, partes: i.partes.slice(1) } : i;
-  });
-}
-// Na importação geral: descobre se cada pasta é de um cliente ou a "Meus Projetos"
-function separarPorCliente(itens, cadaPastaUmCliente) {
-  const raizes = new Map();
-  for (const i of itens) {
-    if (i.partes.length < 2) continue;
-    if (!raizes.has(i.partes[0])) raizes.set(i.partes[0], []);
-    raizes.get(i.partes[0]).push(i);
-  }
-  const clientes = new Map();
-  let soltos = itens.filter((i) => i.partes.length < 2).length;
-  const por = (nome, item, partes) => {
-    if (!clientes.has(nome)) clientes.set(nome, []);
-    clientes.get(nome).push({ file: item.file, partes });
-  };
-  for (const [raiz, lista] of raizes) {
-    const variosClientes = !cadaPastaUmCliente && !temSubpastaConhecida(lista) && lista.some((i) => i.partes.length > 2);
-    for (const i of lista) {
-      if (!variosClientes) por(raiz, i, i.partes.slice(1));
-      else if (i.partes.length > 2) por(i.partes[1], i, i.partes.slice(2));
-      else soltos++;
-    }
-  }
-  return { clientes, soltos };
-}
 function telaImportar() {
   const resumo = h("div");
   let ultimos = [];
   const umCliente = h("input", { type: "checkbox", onchange: () => { if (ultimos.length) receber(ultimos); } });
   const receber = (itens) => {
     ultimos = itens;
-    const { clientes, soltos } = separarPorCliente(itens, umCliente.checked);
-    if (!clientes.size) { resumo.replaceChildren(h("p", { class: "erro" }, "Nenhuma pasta de cliente encontrada.")); return; }
-    const grupos = [...clientes].map(([nome, lista]) => ({ nome, itens: lista }));
+    const { grupos, ignorados } = classificar(itens, { umClientePorPasta: umCliente.checked });
+    if (!grupos.length) { resumo.replaceChildren(h("p", { class: "erro" }, "Nenhuma pasta de cliente encontrada.")); return; }
     resumo.replaceChildren(
       h("h2", null, `Encontrei ${grupos.length} cliente(s):`),
       h("ul", null, grupos.map((g) => h("li", null, `${g.nome}: ${g.itens.length} arquivo(s)`))),
-      soltos ? h("p", { class: "suave" }, `${soltos} arquivo(s) fora de pastas de cliente serão ignorados.`) : "",
+      ignorados ? h("p", { class: "suave" }, `${ignorados} arquivo(s) fora de pastas de cliente ou temporários serão ignorados.`) : "",
       botao("✅ Confirmar importação", (ev) => tentar(() => importar(grupos), ev), "principal largo"));
   };
   const zona = h("div", { class: "soltar" },
@@ -735,7 +673,7 @@ function telaProgresso(titulo) {
 
 async function importar(grupos) {
   if (E.ocupado) return;
-  const fila = grupos.map((g) => ({ ...g, itens: g.itens.filter((i) => !LIXO.test(i.file.name)) })).filter((g) => g.itens.length);
+  const fila = grupos.map((g) => ({ ...g, itens: g.itens.filter((i) => !ehLixo(i.file.name)) })).filter((g) => g.itens.length);
   const total = fila.reduce((n, g) => n + g.itens.length, 0);
   if (!total) return avisar("Nenhum arquivo para enviar.", true);
   const bytes = fila.reduce((n, g) => n + g.itens.reduce((m, i) => m + i.file.size, 0), 0);
