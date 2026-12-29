@@ -182,7 +182,7 @@ function telaPin() {
     },
   });
   $tela.replaceChildren(h("div", { class: "pin" }, h("h1", null, "Digite seu PIN"), campo, erro,
-    h("p", { class: "suave" }, "Pedido só na primeira vez neste aparelho.")));
+    h("p", { class: "suave" }, "O administrador digita só na primeira vez neste aparelho; os demais, uma vez por dia.")));
   campo.focus();
 }
 async function sair() {
