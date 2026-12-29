@@ -160,28 +160,33 @@ function telaPin() {
   }
   const erro = h("p", { class: "erro", role: "alert" });
   const campo = h("input", {
-    type: "password", inputMode: "numeric", maxLength: 4, autocomplete: "off", "aria-label": "PIN de 4 números",
-    oninput: async () => {
+    type: "password", inputMode: "numeric", maxLength: 6, autocomplete: "off", "aria-label": "PIN",
+    oninput: () => {
       campo.value = campo.value.replace(/\D/g, "");
-      if (campo.value.length < 4) return;
-      campo.disabled = true;
-      erro.textContent = "";
-      try {
-        const r = await api("entrar", { link: LINK, pin: campo.value });
-        sessao = r.sessao;
-        guardar.por("sessao:" + LINK, sessao);
-        guardar.por("ultimo_link", LINK);
-        await abrir();
-      } catch (e) {
-        erro.textContent = e.message;
-        if (e.tipo === "link") { guardar.tirar("ultimo_link"); guardar.tirar("sessao:" + LINK); return; }
-        campo.disabled = false;
-        campo.value = "";
-        campo.focus();
-      }
+      if (campo.value.length === 6) entrar();
     },
+    onkeydown: (e) => { if (e.key === "Enter") entrar(); },
   });
-  $tela.replaceChildren(h("div", { class: "pin" }, h("h1", null, "Digite seu PIN"), campo, erro,
+  // PIN antigo tem 4 números e o novo tem 6: o de 4 entra pelo botão ou Enter
+  const entrar = async () => {
+    if (campo.disabled || ![4, 6].includes(campo.value.length)) return;
+    campo.disabled = true;
+    erro.textContent = "";
+    try {
+      const r = await api("entrar", { link: LINK, pin: campo.value });
+      sessao = r.sessao;
+      guardar.por("sessao:" + LINK, sessao);
+      guardar.por("ultimo_link", LINK);
+      await abrir();
+    } catch (e) {
+      erro.textContent = e.message;
+      if (e.tipo === "link") { guardar.tirar("ultimo_link"); guardar.tirar("sessao:" + LINK); return; }
+      campo.disabled = false;
+      campo.value = "";
+      campo.focus();
+    }
+  };
+  $tela.replaceChildren(h("div", { class: "pin" }, h("h1", null, "Digite seu PIN"), campo, botao("Entrar", entrar, "largo"), erro,
     h("p", { class: "suave" }, "O administrador digita só na primeira vez neste aparelho; os demais, uma vez por dia.")));
   campo.focus();
 }
